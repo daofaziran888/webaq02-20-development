@@ -1,10 +1,15 @@
 import { MODULE_BY_KEY } from '@/data/modules'
 import { allRows, listRows, resetRows, saveRows } from '@/data/local-store'
 import type { ActionResult, EntryRow, ModuleMeta, OverviewResult, PageResult } from '@/data/types'
-import { domainFor } from '@/domain'
 
 // 会写进数据的「往回走」动作：命中就把这条记录标成异常态，看板上能一眼看出来。
 const NEGATIVE_ACTIONS = ['撤回', '撤销', '作废', '拒绝', '驳回', '停用', '忽略', '下线', '回滚']
+
+// 这些字段按「整值相等」过滤，避免子串误伤：
+// 拍摄对象填「标石 D4」时，南岭「标石 D40」不应被带进 photo.csv。
+const EXACT_MATCH_FIELDS: Record<string, string[]> = {
+  photo: ['拍摄对象'],
+}
 
 export function moduleMeta(key: string): ModuleMeta {
   const meta = MODULE_BY_KEY.get(key)
@@ -14,23 +19,37 @@ export function moduleMeta(key: string): ModuleMeta {
   return meta
 }
 
-export function filterRows(rows: EntryRow[], filters: Record<string, string>): EntryRow[] {
+export function filterRows(
+  rows: EntryRow[],
+  filters: Record<string, string>,
+  moduleKey = '',
+): EntryRow[] {
   const pairs = Object.entries(filters).filter(([, value]) => value.trim() !== '')
   if (pairs.length === 0) {
     return rows
   }
+  const exactFields = new Set(EXACT_MATCH_FIELDS[moduleKey] ?? [])
   return rows.filter((row) =>
-    pairs.every(([field, value]) => String(row[field] ?? '').includes(value.trim())),
+    pairs.every(([field, value]) => {
+      const cell = String(row[field] ?? '')
+      const keyword = value.trim()
+      return exactFields.has(field) ? cell === keyword : cell.includes(keyword)
+    }),
   )
 }
 
 export function listEntries(key: string, filters: Record<string, string> = {}): PageResult {
-  const matched = filterRows(listRows(key), filters)
+  const matched = filterRows(listRows(key), filters, key)
   return { items: matched, total: matched.length, page: 1, size: matched.length }
 }
 
-export function createEntry(key: string, values: Record<string, string>): ActionResult {
+export async function createEntry(
+  key: string,
+  values: Record<string, string>,
+): Promise<ActionResult> {
   const meta = moduleMeta(key)
+  // 领域规则按需加载，避免把全部模块的校验逻辑塞进首屏脚本。
+  const { domainFor } = await import('@/domain')
   const missing = domainFor(key).validate(values)
   if (missing.length) {
     return { ok: false, message: `缺少必填字段：${missing.join('、')}` }
@@ -48,8 +67,13 @@ export function createEntry(key: string, values: Record<string, string>): Action
   return { ok: true, message: `${meta.entity}已登记` }
 }
 
-export function runAction(key: string, id: number, action: string): ActionResult {
+export async function runAction(
+  key: string,
+  id: number,
+  action: string,
+): Promise<ActionResult> {
   const meta = moduleMeta(key)
+  const { domainFor } = await import('@/domain')
   const target = domainFor(key).actionTarget(action)
   if (!target) {
     return { ok: false, message: `${meta.entity}没有登记「${action}」这个动作` }
@@ -97,7 +121,7 @@ export function exportEntries(
   const meta = moduleMeta(key)
   const header = ['id', ...meta.fields, 'status']
   const lines = [header.map(csvCell).join(',')]
-  for (const row of filterRows(listRows(key), filters)) {
+  for (const row of filterRows(listRows(key), filters, key)) {
     lines.push([row.id, ...meta.fields.map((field) => row[field] ?? ''), row.status].map(csvCell).join(','))
   }
   return { filename: `${meta.key}.csv`, content: `\uFEFF${lines.join('\n')}` }

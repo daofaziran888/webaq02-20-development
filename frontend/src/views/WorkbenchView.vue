@@ -60,6 +60,15 @@
             >
               {{ action }}
             </button>
+            <button
+              v-if="meta.key === 'photo' && row.status === '已确认'"
+              class="link"
+              type="button"
+              :data-testid="`deliver-${row.id}`"
+              @click="initiateDeliveryFromPhoto(row)"
+            >
+              发起交付
+            </button>
           </td>
         </tr>
         <tr v-if="!rows.length">
@@ -130,6 +139,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 
 import {
   createEntry,
@@ -139,10 +149,11 @@ import {
   runAction as applyAction,
 } from '@/api/local-service'
 import type { EntryRow } from '@/data/types'
-import { executeAllFlows } from '@/domain/cross-module'
+// 仅作类型使用，编译期擦除；跨模块分析体量较大，点开面板时再按需加载。
 import type { CrossModuleFlow } from '@/domain/cross-module'
 
 const props = defineProps<{ moduleKey: string }>()
+const router = useRouter()
 const meta = moduleMeta(props.moduleKey)
 const rows = ref<EntryRow[]>([])
 const total = ref(0)
@@ -172,7 +183,8 @@ const statusSummary = computed(() =>
 // ----- 跨模块数据流面板 -----
 const allFlows = ref<CrossModuleFlow[]>([])
 
-function refreshCrossModule() {
+async function refreshCrossModule() {
+  const { executeAllFlows } = await import('@/domain/cross-module')
   allFlows.value = executeAllFlows()
 }
 
@@ -240,6 +252,19 @@ async function runAction(action: string, row: EntryRow) {
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+// 实地拍照：用一张已确认照片发起标石方位交付，交付逻辑按需加载，不进首屏脚本。
+async function initiateDeliveryFromPhoto(row: EntryRow) {
+  errorMessage.value = ''
+  try {
+    const { initiateDelivery } = await import('@/domain/delivery')
+    const result = initiateDelivery(String(row['照片编号']))
+    if (!result.ok) throw new Error(result.message)
+    await router.push('/photo-deliveries')
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '发起交付失败'
   }
 }
 
